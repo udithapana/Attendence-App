@@ -7,8 +7,8 @@
 <meta name="claude:search" content="A phone app for a solar installation team to clock in and out with GPS and a selfie, see site start times and get start-time alerts. Supervisors set site plans and verify shifts, engineers check them, the engineering manager approves overtime and sees pay, and a super admin manages people and settings. Works like a timesheet and time clock app with weekly and monthly attendance reports.">
 <meta name="theme-color" content="#15212b">
 <link rel="manifest" href="manifest.json">
-<link rel="icon" href="icons/icon-192.png" type="image/png">
-<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Attendance">
@@ -2046,7 +2046,7 @@ var Alerts = {
     if (this.on) { if (k === 0) this.beep(); else this.chime(); }
     try { if (navigator.vibrate) navigator.vibrate(k === 0 ? [600, 200, 600, 200, 600] : [300, 150, 300]); } catch (e) { /* ignore */ }
     if (this.on && 'Notification' in window && Notification.permission === 'granted' && navigator.serviceWorker && MODE === 'live') {
-      navigator.serviceWorker.ready.then(function (reg) { reg.showNotification(title, { body: body, tag: 'rta-' + p.planId + '-' + k, renotify: true, requireInteraction: k === 0, vibrate: [400, 150, 400], icon: 'icons/icon-192.png', badge: 'icons/icon-192.png' }); }).catch(function () {});
+      navigator.serviceWorker.ready.then(function (reg) { reg.showNotification(title, { body: body, tag: 'rta-' + p.planId + '-' + k, renotify: true, requireInteraction: k === 0, vibrate: [400, 150, 400], icon: 'icon-192.png', badge: 'icon-192.png' }); }).catch(function () {});
     }
     var bar = $('#alertbar');
     bar.className = 'alert-bar' + (k === 0 ? ' now' : '');

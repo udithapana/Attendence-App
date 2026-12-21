@@ -2,8 +2,8 @@
    Scope './' only. Caches use the prefix "regen-attendance-" and only those are ever deleted,
    because other apps share this website. */
 const PREFIX = 'regen-attendance-';
-const CACHE = PREFIX + 'v3';
-const SHELL = ['./', './index.html', './manifest.json', './icons/icon-192.png', './icons/icon-512.png'];
+const CACHE = PREFIX + 'v4';
+const SHELL = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
