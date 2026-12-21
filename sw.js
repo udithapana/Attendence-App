@@ -2,7 +2,7 @@
    Scope './' only. Caches use the prefix "regen-attendance-" and only those are ever deleted,
    because other apps share this website. */
 const PREFIX = 'regen-attendance-';
-const CACHE = PREFIX + 'v2';
+const CACHE = PREFIX + 'v3';
 const SHELL = ['./', './index.html', './manifest.json', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -23,10 +23,11 @@ self.addEventListener('fetch', e => {
   if (req.mode === 'navigate') {
     // Network first so updates arrive; fall back to the saved copy when there is no signal
     e.respondWith(fetch(req).then(res => { const copy = res.clone(); caches.open(CACHE).then(c => c.put('./index.html', copy)); return res; })
-      .catch(() => caches.match('./index.html')));
+      .catch(() => caches.open(CACHE).then(c => c.match('./index.html'))));
     return;
   }
-  e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => {
+  // Read only this app's own cache, never another app's
+  e.respondWith(caches.open(CACHE).then(c => c.match(req)).then(hit => hit || fetch(req).then(res => {
     if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
     return res;
   })));
