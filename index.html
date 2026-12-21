@@ -2208,10 +2208,13 @@ function nativeSync() {
   } catch (e) { /* ignore */ }
 }
 function nativeControls() {
-  var n = 0, batt = true, exact = true;
-  try { n = NATIVE.alarmCount(); batt = NATIVE.isIgnoringBattery(); exact = NATIVE.canExactAlarms(); } catch (e) { /* ignore */ }
-  return '<div class="small" style="opacity:.85">Phone alarms on · ' + n + ' set. They ring even when the app is closed.</div><div class="row">' +
+  var n = 0, batt = true, exact = true, last = 0, setup = typeof NATIVE.openAutostart === 'function';
+  try { n = NATIVE.alarmCount(); batt = NATIVE.isIgnoringBattery(); exact = NATIVE.canExactAlarms(); if (typeof NATIVE.lastSync === 'function') last = Number(NATIVE.lastSync()) || 0; } catch (e) { /* ignore */ }
+  return '<div class="small" style="opacity:.85">Phone alarms on · ' + n + ' set' + (last ? ' · plans checked ' + (ymd(last) === S.st.today ? fTime(last) : fDay(ymd(last)) + ' ' + fTime(last)) : '') + '.</div>' +
+    (setup ? '<div class="small" style="opacity:.85">If alarms stop after "close all apps", tap Phone setup and turn on Auto-start (or "No restrictions") for Regen Attendance.</div>' : '') +
+    '<div class="row">' +
     '<button class="btn slim" data-act="nativeTest">Test alarm</button>' +
+    (setup ? '<button class="btn slim" data-act="nativeSetup">Phone setup</button>' : '') +
     (batt ? '' : '<button class="btn slim sun" data-act="nativeBattery">Turn off battery saving</button>') +
     (exact ? '' : '<button class="btn slim sun" data-act="nativeExact">Allow alarms</button>') + '</div>';
 }
@@ -2805,6 +2808,7 @@ document.addEventListener('click', async function (e) {
   if (a === 'alertOk') $('#alertbar').hidden = true;
   if (a === 'nativeTest') { try { NATIVE.testAlarm(); } catch (e2) { /* ignore */ } }
   if (a === 'nativeBattery') { try { NATIVE.openBatterySettings(); } catch (e2) { /* ignore */ } }
+  if (a === 'nativeSetup') { try { NATIVE.openAutostart(); } catch (e2) { /* ignore */ } }
   if (a === 'nativeExact') { try { NATIVE.openAlarmSettings(); } catch (e2) { /* ignore */ } }
   if (a === 'alertClock') { $('#alertbar').hidden = true; if (me().level) S.tab = 'me'; render(); }
   if (a === 'confirm') { S.confirm = el.dataset.key; render(); }
