@@ -1759,6 +1759,8 @@ var API_URL_DEFAULT = 'https://script.google.com/macros/s/AKfycbzM7qwKeBi5I2Z2_x
 var FORCE_DEMO = false;
 
 var C = RTA_CORE, NOTICE = C.NOTICE;
+// Present only inside the Regen Attendance Android app: sets real phone alarms
+var NATIVE = window.RegenNative || null;
 var ENV = RTA_DEMO.makeEnv();
 var $ = function (s) { return document.querySelector(s); };
 function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -2043,8 +2045,8 @@ var Alerts = {
   fire: function (k, p) {
     var title = k === 0 ? 'Work starts now' : 'Work starts in ' + k + ' minutes';
     var body = p.siteName + ' · ' + C.hm12(p.start) + (k === 0 ? ' · Clock in now' : '');
-    if (this.on) { if (k === 0) this.beep(); else this.chime(); }
-    try { if (navigator.vibrate) navigator.vibrate(k === 0 ? [600, 200, 600, 200, 600] : [300, 150, 300]); } catch (e) { /* ignore */ }
+    if (this.on && !NATIVE) { if (k === 0) this.beep(); else this.chime(); }
+    if (!NATIVE) try { if (navigator.vibrate) navigator.vibrate(k === 0 ? [600, 200, 600, 200, 600] : [300, 150, 300]); } catch (e) { /* ignore */ }
     if (this.on && 'Notification' in window && Notification.permission === 'granted' && navigator.serviceWorker && MODE === 'live') {
       navigator.serviceWorker.ready.then(function (reg) { reg.showNotification(title, { body: body, tag: 'rta-' + p.planId + '-' + k, renotify: true, requireInteraction: k === 0, vibrate: [400, 150, 400], icon: 'icon-192.png', badge: 'icon-192.png' }); }).catch(function () {});
     }
@@ -2146,6 +2148,28 @@ function render() {
   else if (tab === 'team') body.innerHTML = peopleSection();
   afterRender();
   tick();
+  nativeSync();
+}
+var lastNative = null;
+function nativeSync() {
+  if (!NATIVE || !S.st || !S.cred || S.st === lastNative || MODE !== 'live') return;
+  lastNative = S.st;
+  try {
+    var w = S.st.worker;
+    NATIVE.saveLogin(API_URL, S.cred.id, S.cred.pin);
+    NATIVE.schedule(JSON.stringify({
+      plans: w ? w.plans.map(function (p) { return { planId: p.planId, date: p.date, start: p.start, startMs: p.startMs, siteName: p.siteName }; }) : [],
+      minutes: cfg().ReminderList || [10, 5, 0], openToday: !!(w && w.open), today: S.st.today,
+    }));
+  } catch (e) { /* ignore */ }
+}
+function nativeControls() {
+  var n = 0, batt = true, exact = true;
+  try { n = NATIVE.alarmCount(); batt = NATIVE.isIgnoringBattery(); exact = NATIVE.canExactAlarms(); } catch (e) { /* ignore */ }
+  return '<div class="small" style="opacity:.85">Phone alarms on · ' + n + ' set. They ring even when the app is closed.</div><div class="row">' +
+    '<button class="btn slim" data-act="nativeTest">Test alarm</button>' +
+    (batt ? '' : '<button class="btn slim sun" data-act="nativeBattery">Turn off battery saving</button>') +
+    (exact ? '' : '<button class="btn slim sun" data-act="nativeExact">Allow alarms</button>') + '</div>';
 }
 function afterRender() {
   if (gpsWanted()) { startGPS(); renderGps(); } else stopGPS();
@@ -2201,10 +2225,11 @@ function nextHTML() {
     '<div class="row spread"><div class="big">' + esc(C.hm12(p.start)) + '</div>' + (future && p.startMs - t < 12 * 3600000 ? '<div class="cd" data-until="' + p.startMs + '"></div>' : '') + '</div>' +
     '<div>' + esc(p.siteName) + (p.note ? ' · ' + esc(p.note) : '') + (p.supervisor ? '<br><span style="opacity:.75">Supervisor: ' + esc(p.supervisor) + '</span>' : '') + '</div>' +
     (up.length > 1 ? '<div class="small" style="opacity:.75">Then: ' + up.slice(1, 4).map(function (x) { return esc(fDay(x.date) + ' ' + C.hm12(x.start)); }).join(' · ') + '</div>' : '') +
-    '<div class="row">' + (Alerts.on ? '<button class="btn slim" data-act="alertsOff">Alerts on · turn off</button><button class="btn slim" data-act="alertTest">Test sound</button>'
-      : '<button class="btn slim sun" data-act="alertsOn">Turn on alerts on this phone</button>') + '</div></section>';
+    (NATIVE ? nativeControls() : '<div class="row">' + (Alerts.on ? '<button class="btn slim" data-act="alertsOff">Alerts on · turn off</button><button class="btn slim" data-act="alertTest">Test sound</button>'
+      : '<button class="btn slim sun" data-act="alertsOn">Turn on alerts on this phone</button>') + '</div>') + '</section>';
 }
 function alertsLine() {
+  if (NATIVE) return nativeControls();
   return '<div class="row">' + (Alerts.on ? '<span class="small muted">Alerts on for this phone.</span><button class="btn slim" data-act="alertsOff">Turn off</button>' : '<button class="btn slim" data-act="alertsOn">Turn on alerts on this phone</button>') + '</div>';
 }
 
@@ -2722,7 +2747,7 @@ document.addEventListener('click', async function (e) {
   if (a === 'demo') { MODE = 'demo'; DEMO = RTA_DEMO.create(); S.cred = null; G.fix = null; renderLogin(); }
   if (a === 'demoLogin') { if (!DEMO) DEMO = RTA_DEMO.create(); login({ id: el.dataset.id, pin: el.dataset.pin }, el); }
   if (a === 'switchRole') { closeModal(); S.st = null; renderLogin(); }
-  if (a === 'logout') { if (MODE === 'live') { store.del('cred'); store.del('state'); } S.cred = null; S.st = null; resetPunch(); closeModal(); renderLogin(); }
+  if (a === 'logout') { if (NATIVE) { try { NATIVE.logout(); } catch (e2) { /* ignore */ } lastNative = null; } if (MODE === 'live') { store.del('cred'); store.del('state'); } S.cred = null; S.st = null; resetPunch(); closeModal(); renderLogin(); }
   if (a === 'refresh') await act(el, async function () { await flushQueue(); await call('state'); render(); toast('Updated ' + fTime(now())); });
   if (a === 'tab') { S.tab = el.dataset.tab; S.detailPid = null; S.confirm = ''; window.scrollTo(0, 0); render(); }
   if (a === 'flush') await flushQueue();
@@ -2732,6 +2757,9 @@ document.addEventListener('click', async function (e) {
   if (a === 'alertsOff') Alerts.disable();
   if (a === 'alertTest') { Alerts.audio(); Alerts.beep(); }
   if (a === 'alertOk') $('#alertbar').hidden = true;
+  if (a === 'nativeTest') { try { NATIVE.testAlarm(); } catch (e2) { /* ignore */ } }
+  if (a === 'nativeBattery') { try { NATIVE.openBatterySettings(); } catch (e2) { /* ignore */ } }
+  if (a === 'nativeExact') { try { NATIVE.openAlarmSettings(); } catch (e2) { /* ignore */ } }
   if (a === 'alertClock') { $('#alertbar').hidden = true; if (me().level) S.tab = 'me'; render(); }
   if (a === 'confirm') { S.confirm = el.dataset.key; render(); }
   if (a === 'confirmNo') { S.confirm = ''; render(); }
