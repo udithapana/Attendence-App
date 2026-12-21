@@ -1418,11 +1418,53 @@ var RTA_CORE = (function () {
     ctx.people = people(ctx.db); ctx.map = byId(ctx.people);
     return { done: 'Phone reset' };
   }
+  /** Finds latitude/longitude in typed coordinates or in a Google Maps address. */
+  function coordsIn(text) {
+    var t = str(text);
+    try { t = decodeURIComponent(t); } catch (e) { /* keep as is */ }
+    var pats = [
+      /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,                                   // exact pin in a place link
+      /[?&](?:q|query|ll|center|destination|daddr|sll)=(-?\d{1,2}\.\d+)\s*,\s*\+?(-?\d{1,3}\.\d+)/,
+      /\/(?:place|search|dir)\/(?:[^\/]*\/)?(-?\d{1,2}\.\d+)\s*,\s*\+?(-?\d{1,3}\.\d+)/,
+      /@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/,                                        // map view centre
+      /center=(-?\d{1,2}\.\d+)(?:%2C|,)(-?\d{1,3}\.\d+)/i,
+      /^\s*\(?\s*(-?\d{1,2}(?:\.\d+)?)\s*[,\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*\)?\s*$/,         // "6.9705, 80.2108"
+    ];
+    // Degrees, minutes, seconds as Google writes a dropped pin: 6°58'13.9"N 80°12'39.2"E
+    var d = t.match(/(\d{1,2})°\s*(\d{1,2})['′]\s*([\d.]+)["″]\s*([NS])[\s,+]*(\d{1,3})°\s*(\d{1,2})['′]\s*([\d.]+)["″]\s*([EW])/i);
+    if (d) {
+      var la = (+d[1] + d[2] / 60 + d[3] / 3600) * (/s/i.test(d[4]) ? -1 : 1), lo = (+d[5] + d[6] / 60 + d[7] / 3600) * (/w/i.test(d[8]) ? -1 : 1);
+      if (!/!3d/.test(t)) return { lat: Math.round(la * 1e6) / 1e6, lng: Math.round(lo * 1e6) / 1e6 };
+    }
+    for (var i = 0; i < pats.length; i++) {
+      var m = t.match(pats[i]);
+      if (m) {
+        var lat = Number(m[1]), lng = Number(m[2]);
+        if (isFinite(lat) && isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0)) return { lat: lat, lng: lng };
+      }
+    }
+    return null;
+  }
+  /** Coordinates from what an admin pasted: numbers, a full Google Maps link, or a short maps.app.goo.gl link. */
+  function locationFrom(ctx, text) {
+    var t = str(text);
+    if (!t) return null;
+    var c = coordsIn(t);
+    if (c) return c;
+    if (!/^https?:\/\//i.test(t)) fail('Paste a Google Maps link or coordinates like 6.970539, 80.210883.');
+    if (!/(google\.[a-z.]+\/maps|maps\.google\.|goo\.gl|maps\.app)/i.test(t)) fail('That is not a Google Maps link.');
+    var finalUrl = ctx.env.resolveUrl ? ctx.env.resolveUrl(t) : null;
+    if (finalUrl) { c = coordsIn(finalUrl); if (c) return c; }
+    var page = ctx.env.fetchText ? ctx.env.fetchText(finalUrl || t) : null;
+    if (page) { c = coordsIn(page); if (c) return c; }
+    fail('Could not read a location from that link. In Google Maps, press and hold the exact spot, copy the numbers shown at the top (like 6.970539, 80.210883) and paste them here.');
+  }
   function addSite(ctx, req) {
     if (ctx.me.level < 1) fail('Only supervisors and above can add sites.');
     var name = str(req.name), lat = num(req.lat), lng = num(req.lng);
     if (!name) fail('Enter a site name.');
-    if (lat == null || lng == null) fail('No GPS position yet. Wait a few seconds and try again.');
+    if (str(req.location)) { var loc = locationFrom(ctx, req.location); lat = loc.lat; lng = loc.lng; }
+    if (lat == null || lng == null) fail('No GPS position yet. Wait a few seconds and try again, or paste a Google Maps link or coordinates.');
     var all = ctx.db.rows('Sites'), ids = all.map(function (r) { return str(r.SiteID); }), n = all.length + 1, id;
     do { id = 'ST' + ('00' + n).slice(-3); n++; } while (ids.indexOf(id) >= 0);
     var radius = Math.min(3000, Math.max(30, num(req.radius) || ctx.P.DefaultSiteRadiusM));
@@ -1438,8 +1480,10 @@ var RTA_CORE = (function () {
     if (!name) fail('Enter a site name.');
     var radius = num(req.radius);
     if (radius == null || radius < 30 || radius > 3000) fail('Radius must be between 30 and 3000 m.');
-    ctx.db.update('Sites', r, { SiteName: name, RadiusM: radius, Active: req.active === false ? 'FALSE' : 'TRUE' });
-    audit(ctx, 'site.edit', str(req.siteId), name + ' r=' + radius);
+    var patch = { SiteName: name, RadiusM: radius, Active: req.active === false ? 'FALSE' : 'TRUE' };
+    if (str(req.location)) { var loc = locationFrom(ctx, req.location); patch.Latitude = +loc.lat.toFixed(6); patch.Longitude = +loc.lng.toFixed(6); }
+    ctx.db.update('Sites', r, patch);
+    audit(ctx, 'site.edit', str(req.siteId), name + ' r=' + radius + (patch.Latitude != null ? ' moved to ' + patch.Latitude + ',' + patch.Longitude : ''));
     return { done: 'Saved' };
   }
   function saveHoliday(ctx, req) {
@@ -1550,7 +1594,7 @@ var RTA_CORE = (function () {
   return {
     NOTICE: NOTICE, ROLES: ROLES, SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DATE_COLS: DATE_COLS, DAY_COLS: DAY_COLS, TIME_COLS: TIME_COLS, TEXT_COLS: TEXT_COLS,
     MUTATING: MUTATING, route: route, makeCtx: makeCtx, reminderTick: reminderTick, closeStale: closeStale, reportJobs: reportJobs,
-    calcDay: calcDay, dayType: dayType, hourlyRate: hourlyRate, distM: distM, addDays: addDays, weekStart: weekStart, prevMonth: prevMonth,
+    calcDay: calcDay, coordsIn: coordsIn, dayType: dayType, hourlyRate: hourlyRate, distM: distM, addDays: addDays, weekStart: weekStart, prevMonth: prevMonth,
     monthRows: monthRows, MONTH_HEAD: MONTH_HEAD, recalcDay: recalcDay, monthEnd: monthEnd,
     dayLabel: dayLabel, monthLabel: monthLabel, rangeLabel: rangeLabel, normHHmm: normHHmm, hm12: hm12, settings: settings, people: people, byId: byId, recalcAll: recalcAll,
   };
@@ -2408,7 +2452,7 @@ function planForm() {
   return '<section class="card"><div class="row spread"><h2>' + (e.id ? 'Edit site plan' : 'New site plan') + '</h2><button class="text-btn" data-act="planClose">Close</button></div>' +
     '<div class="fgrid">' +
       '<div class="field"><label for="pl-site">Site</label><select id="pl-site"><option value="">Choose a site…</option>' + allSites.map(function (s) { return '<option value="' + esc(s.id) + '"' + (e.siteId === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('') + '</select>' +
-        '<button class="text-btn" data-act="siteHere" type="button" style="padding-left:0">+ Add a site where I am standing</button></div>' +
+        '<button class="text-btn" data-act="siteHere" type="button" style="padding-left:0">+ Add a new site</button></div>' +
       '<div class="field"><label for="pl-start">Start time</label><input id="pl-start" type="time" value="' + esc(e.start) + '"></div>' +
       '<div class="field"><label for="pl-from">From</label><input id="pl-from" type="date" min="' + esc(e.id ? '' : S.st.today) + '" value="' + esc(e.from) + '"></div>' +
       '<div class="field"><label for="pl-to">To (same day for one day)</label><input id="pl-to" type="date" value="' + esc(e.to) + '"></div>' +
@@ -2640,9 +2684,10 @@ function viewSetup() {
   }
   if (sec === 'people') body = peopleSection();
   if (sec === 'sites') {
-    body = '<section class="card"><h2>Add a site where you stand</h2><div class="small muted">Stand in the middle of the site and add it. Clock-ins inside the radius count as on site.</div><div id="gps"></div>' +
+    body = '<section class="card"><h2>Add a site</h2><div class="small muted">Clock-ins inside the radius count as on site.</div>' +
       '<div class="fgrid"><div class="field"><label for="sname">Site name</label><input id="sname" type="text" placeholder="e.g. Kurunegala – Silva residence 15 kWp"></div><div class="field"><label for="srad">Radius (m)</label><input id="srad" type="number" inputmode="numeric" min="30" max="3000" value="' + (P.DefaultSiteRadiusM || 150) + '"></div></div>' +
-      '<button class="btn sun" data-act="addSite">Add site at my location</button></section>' +
+      '<div class="field"><label for="sloc">Location</label><input id="sloc" type="text" inputmode="url" autocomplete="off" placeholder="Google Maps link or 6.970539, 80.210883"><div class="small muted" style="margin-top:4px">Paste a Google Maps link (share link is fine) or the coordinates. Leave empty to use where you are standing now.</div></div>' + '<div id="gps"></div>' +
+      '<button class="btn sun" data-act="addSite">Add site</button></section>' +
       '<section class="card"><h2>Sites</h2><div class="ledger">' + (S.st.sites.length ? S.st.sites.map(function (s) {
         return '<div class="lrow click" data-act="siteEdit" data-id="' + esc(s.id) + '"><div><div class="t">' + esc(s.name) + (s.active === false ? ' <span class="chip">off</span>' : '') + '</div><div class="s">' + esc(s.id) + ' · radius ' + s.radius + ' m</div></div><div class="r"><a href="https://www.google.com/maps?q=' + s.lat + ',' + s.lng + '" target="_blank" rel="noopener">Map</a></div></div>';
       }).join('') : '<div class="empty">No sites yet.</div>') + '</div></section>';
@@ -2727,7 +2772,8 @@ function siteForm(id) {
     '<div class="field"><label for="sf-name">Site name</label><input id="sf-name" type="text" value="' + esc(s.name) + '"></div>' +
     '<div class="field"><label for="sf-rad">Radius (m)</label><input id="sf-rad" type="number" min="30" max="3000" value="' + s.radius + '"></div>' +
     '<label class="inline-check"><input id="sf-active" type="checkbox"' + (s.active !== false ? ' checked' : '') + '> Active (shown to workers and in plans)</label>' +
-    '<div class="small muted">Location: <a href="https://www.google.com/maps?q=' + s.lat + ',' + s.lng + '" target="_blank" rel="noopener">' + s.lat + ', ' + s.lng + '</a>. To move it, add a new site while standing there.</div>' +
+    '<div class="small muted">Location now: <a href="https://www.google.com/maps?q=' + s.lat + ',' + s.lng + '" target="_blank" rel="noopener">' + s.lat + ', ' + s.lng + '</a></div>' +
+    '<div class="field"><label for="sf-loc">Move to <span class="muted" style="font-weight:400">(optional)</span></label><input id="sf-loc" type="text" inputmode="url" autocomplete="off" placeholder="Google Maps link or 6.970539, 80.210883"></div>' +
     '<div class="row"><button class="btn primary" data-act="siteSave" data-id="' + esc(s.id) + '">Save</button><button class="btn" data-act="closeModal">Cancel</button></div></div>';
   m.hidden = false;
 }
@@ -2782,10 +2828,10 @@ document.addEventListener('click', async function (e) {
   if (a === 'planCancel') await act(el, async function () { await call('plan.cancel', { planId: el.dataset.id }); S.confirm = ''; render(); toast('Plan cancelled. No more reminders for it.'); });
   if (a === 'siteHere') { syncPlanForm(); S.tab = 'plans'; openSiteHere(); }
   if (a === 'siteHereSave') {
-    if (!G.fix) { toast('Waiting for GPS. Try again in a few seconds.'); return; }
-    var nm = $('#sh-name').value.trim();
+    var nm = $('#sh-name').value.trim(), shloc = $('#sh-loc').value.trim();
     if (!nm) { toast('Enter a site name.'); return; }
-    await act(el, async function () { var r = await call('site.add', { name: nm, lat: G.fix.lat, lng: G.fix.lng, radius: Number($('#sh-rad').value) || 150 }); if (S.planEdit) S.planEdit.siteId = r.siteId; closeModal(); render(); toast('Site added: ' + nm); });
+    if (!shloc && !G.fix) { toast('Paste a location, or wait a few seconds for GPS.'); return; }
+    await act(el, async function () { var r = await call('site.add', { name: nm, location: shloc, lat: shloc ? null : G.fix.lat, lng: shloc ? null : G.fix.lng, radius: Number($('#sh-rad').value) || 150 }); if (S.planEdit) S.planEdit.siteId = r.siteId; closeModal(); render(); toast('Site added: ' + nm); });
   }
   /* review */
   if (a === 'rfilter') { S.reviewFilter = el.dataset.f; render(); }
@@ -2832,13 +2878,13 @@ document.addEventListener('click', async function (e) {
   }
   if (a === 'resetPhone') await act(el, async function () { await call('person.resetPhone', { personId: el.dataset.id }); S.confirm = ''; render(); toast('Phone reset. The next sign-in registers the new phone.'); });
   if (a === 'addSite') {
-    if (!G.fix) { toast('Waiting for GPS. Try again in a few seconds.'); return; }
-    var name = $('#sname').value.trim();
+    var name = $('#sname').value.trim(), loc = $('#sloc').value.trim();
     if (!name) { toast('Enter a site name.'); $('#sname').focus(); return; }
-    await act(el, async function () { await call('site.add', { name: name, lat: G.fix.lat, lng: G.fix.lng, radius: Number($('#srad').value) || 150 }); render(); toast('Site added: ' + name); });
+    if (!loc && !G.fix) { toast('Paste a location, or wait a few seconds for GPS.'); return; }
+    await act(el, async function () { await call('site.add', { name: name, location: loc, lat: loc ? null : G.fix.lat, lng: loc ? null : G.fix.lng, radius: Number($('#srad').value) || 150 }); render(); toast('Site added: ' + name); });
   }
   if (a === 'siteEdit') { if (me().level >= 3) siteForm(el.dataset.id); }
-  if (a === 'siteSave') await act(el, async function () { await call('site.save', { siteId: el.dataset.id, name: $('#sf-name').value.trim(), radius: Number($('#sf-rad').value), active: $('#sf-active').checked }); closeModal(); render(); toast('Saved'); });
+  if (a === 'siteSave') await act(el, async function () { await call('site.save', { siteId: el.dataset.id, name: $('#sf-name').value.trim(), radius: Number($('#sf-rad').value), active: $('#sf-active').checked, location: $('#sf-loc').value.trim() }); closeModal(); render(); toast('Saved'); });
   if (a === 'holAdd') await act(el, async function () { await call('holiday.save', { date: $('#hdate').value, name: $('#hname').value.trim() }); render(); toast('Holiday added'); });
   if (a === 'holDel') await act(el, async function () { await call('holiday.save', { date: el.dataset.d, remove: true }); S.confirm = ''; render(); toast('Holiday removed'); });
   if (a === 'saveSet') {
@@ -2853,10 +2899,11 @@ document.addEventListener('click', async function (e) {
 function openSiteHere() {
   startGPS();
   var m = $('#modal');
-  m.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sh2-title"><div class="row spread"><div class="who" id="sh2-title">Add a site here</div><button class="text-btn" data-act="closeModal">Close</button></div>' +
-    '<div id="gps"></div><div class="field"><label for="sh-name">Site name</label><input id="sh-name" type="text" placeholder="e.g. Kandy – Perera residence 10 kWp"></div>' +
+  m.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sh2-title"><div class="row spread"><div class="who" id="sh2-title">Add a site</div><button class="text-btn" data-act="closeModal">Close</button></div>' +
+    '<div class="field"><label for="sh-name">Site name</label><input id="sh-name" type="text" placeholder="e.g. Kandy – Perera residence 10 kWp"></div>' +
+    '<div class="field"><label for="sh-loc">Location</label><input id="sh-loc" type="text" inputmode="url" autocomplete="off" placeholder="Google Maps link or 6.970539, 80.210883"><div class="small muted" style="margin-top:4px">Paste a Google Maps link (share link is fine) or the coordinates. Leave empty to use where you are standing now.</div></div>' + '<div id="gps"></div>' +
     '<div class="field"><label for="sh-rad">Radius (m)</label><input id="sh-rad" type="number" min="30" max="3000" value="' + (cfg().DefaultSiteRadiusM || 150) + '"></div>' +
-    '<div class="row"><button class="btn sun" data-act="siteHereSave">Add site at my location</button><button class="btn" data-act="closeModal">Cancel</button></div></div>';
+    '<div class="row"><button class="btn sun" data-act="siteHereSave">Add site</button><button class="btn" data-act="closeModal">Cancel</button></div></div>';
   m.hidden = false;
   renderGps();
 }
