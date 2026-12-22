@@ -323,6 +323,12 @@ label.check input { width: 22px; height: 22px; flex: none; }
 .slyear { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
 .slyear .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 
+.next .big-to { font-size: .55em; opacity: .8; font-weight: 600; }
+.geolog { display: grid; gap: 4px; }
+.geolog .gl { display: flex; gap: 10px; font-size: 14px; padding: 6px 10px; border-radius: 8px; background: var(--surface-2); }
+.geolog .gl b { min-width: 74px; font-variant-numeric: tabular-nums; }
+.geolog .gl.bad { background: var(--bad-bg); color: var(--bad); }
+
 </style>
 </head>
 <body>
@@ -354,10 +360,10 @@ var RTA_CORE = (function () {
     People: ['PersonID', 'Name', 'PIN', 'Role', 'ReportsTo', 'Designation', 'RateType', 'Rate', 'Phone', 'Email', 'ClockIn', 'WhatsApp', 'Active', 'DeviceID'],
     Sites: ['SiteID', 'SiteName', 'Latitude', 'Longitude', 'RadiusM', 'Active', 'AddedBy', 'AddedOn'],
     Holidays: ['Date', 'Name'],
-    Plans: ['PlanID', 'SiteID', 'SiteName', 'StartTime', 'FromDate', 'ToDate', 'SkipOffDays', 'Crew', 'SupervisorID', 'Note', 'Status', 'CreatedBy', 'CreatedAt', 'UpdatedAt'],
+    Plans: ['PlanID', 'SiteID', 'SiteName', 'StartTime', 'FromDate', 'ToDate', 'SkipOffDays', 'Crew', 'SupervisorID', 'Note', 'Status', 'CreatedBy', 'CreatedAt', 'UpdatedAt', 'EndTime'],
     Shifts: ['ShiftID', 'PersonID', 'Name', 'Date', 'InTime', 'OutTime', 'InSiteID', 'InSite', 'OutSite', 'InDistM', 'OutDistM', 'InGPS', 'OutGPS', 'InPhoto', 'OutPhoto',
       'AdjIn', 'AdjOut', 'PlanStart', 'WorkedH', 'NormalH', 'OTH', 'HolidayH', 'LateMin', 'DayType', 'Flags', 'Status',
-      'VerifiedBy', 'VerifiedAt', 'CheckedBy', 'CheckedAt', 'ApprovedBy', 'ApprovedAt', 'Notes'],
+      'VerifiedBy', 'VerifiedAt', 'CheckedBy', 'CheckedAt', 'ApprovedBy', 'ApprovedAt', 'Notes', 'GeoLog'],
     Punches: ['ReceivedAt', 'PunchTime', 'PersonID', 'Name', 'Type', 'Latitude', 'Longitude', 'AccuracyM', 'SiteID', 'SiteName', 'DistanceM', 'InsideSite',
       'PhotoURL', 'Note', 'DeviceID', 'DeviceTime', 'ClockErrorSec', 'Offline', 'Flags', 'ShiftID', 'ClientID'],
     Reminders: ['Key', 'Date', 'PlanID', 'PersonID', 'Name', 'Kind', 'DueAt', 'SentAt', 'Channel', 'Result'],
@@ -367,7 +373,7 @@ var RTA_CORE = (function () {
   var DATE_COLS = { InTime: 1, OutTime: 1, ReceivedAt: 1, PunchTime: 1, DeviceTime: 1, AddedOn: 1, CreatedAt: 1, UpdatedAt: 1,
     VerifiedAt: 1, CheckedAt: 1, ApprovedAt: 1, DueAt: 1, SentAt: 1, Time: 1 };
   var DAY_COLS = { Date: 1, FromDate: 1, ToDate: 1 };
-  var TIME_COLS = { StartTime: 1, PlanStart: 1, AdjIn: 1, AdjOut: 1 };
+  var TIME_COLS = { StartTime: 1, EndTime: 1, PlanStart: 1, AdjIn: 1, AdjOut: 1 };
   var TEXT_COLS = { PersonID: 1, PIN: 1, ReportsTo: 1, Phone: 1, Crew: 1, SupervisorID: 1, DeviceID: 1, Value: 1, Key: 1 };
 
   var DEFAULT_SETTINGS = [
@@ -393,6 +399,9 @@ var RTA_CORE = (function () {
     ['Currency', 'LKR', ''],
     ['ReminderMinutes', '10,5,0', 'Reminders (phone alarms and WhatsApp) this many minutes before the site start time (0 = at start)'],
     ['LateReminderEvery', '15', 'If a worker has not clocked in after the start time, the phone alarm rings again every this many minutes'],
+    ['ClockOutReminderEvery', '30', 'If still clocked in after the finish time, remind again every this many minutes'],
+    ['ClockOutReminderFor', '240', 'Keep the clock-out reminders going this many minutes after the finish time (0 = no clock-out reminders)'],
+    ['GeoCheckEveryMinutes', '60', 'While clocked in, the phone checks its location this often and flags the shift if it is away from the site (0 = off)'],
     ['LateReminderFor', '120', 'Keep ringing the late alarm for this many minutes after the start time (0 = no late alarms)'],
     ['WhatsAppEnabled', 'FALSE', 'TRUE once the WhatsApp Cloud API is set up and tested'],
     ['WAPhoneNumberId', '', 'Phone number ID from Meta (WhatsApp > API Setup)'],
@@ -600,7 +609,7 @@ var RTA_CORE = (function () {
     return db.rows('Plans').map(function (r) {
       var from = str(r.FromDate);
       return {
-        r: r, id: str(r.PlanID), siteId: str(r.SiteID), siteName: str(r.SiteName), start: normHHmm(r.StartTime),
+        r: r, id: str(r.PlanID), siteId: str(r.SiteID), siteName: str(r.SiteName), start: normHHmm(r.StartTime), end: normHHmm(r.EndTime),
         from: from, to: str(r.ToDate) || from, skipOff: bool(r.SkipOffDays, true),
         crew: uniq(str(r.Crew).split(/[,;\s]+/).map(up).filter(Boolean)), supervisorId: up(r.SupervisorID),
         note: str(r.Note), status: str(r.Status) || 'Active', createdBy: up(r.CreatedBy), createdAt: num(r.CreatedAt), updatedAt: num(r.UpdatedAt),
@@ -675,7 +684,7 @@ var RTA_CORE = (function () {
       workedH: num(r.WorkedH) || 0, normalH: num(r.NormalH) || 0, otH: num(r.OTH) || 0, holH: num(r.HolidayH) || 0, lateMin: num(r.LateMin) || 0,
       dayType: str(r.DayType), flags: str(r.Flags), status: str(r.Status) || 'Pending',
       verifiedBy: up(r.VerifiedBy), verifiedAt: num(r.VerifiedAt), checkedBy: up(r.CheckedBy), checkedAt: num(r.CheckedAt),
-      approvedBy: up(r.ApprovedBy), approvedAt: num(r.ApprovedAt), notes: str(r.Notes),
+      approvedBy: up(r.ApprovedBy), approvedAt: num(r.ApprovedAt), notes: str(r.Notes), geoLog: str(r.GeoLog),
     };
   }
   function shifts(ctx) {
@@ -936,6 +945,9 @@ var RTA_CORE = (function () {
     if (!site) fail('Choose a site.');
     var start = normHHmm(req.start);
     if (!start) fail('Enter the start time.');
+    var end = normHHmm(req.end);
+    if (req.end && !end) fail('Enter the finish time like 17:00, or leave it empty.');
+    if (end && end <= start) fail('The finish time must be after the start time.');
     var from = str(req.from), to = str(req.to) || from;
     if (!isDate(from) || !isDate(to)) fail('Choose the dates.');
     if (to < from) fail('The end date is before the start date.');
@@ -952,7 +964,7 @@ var RTA_CORE = (function () {
     var sup = up(req.supervisorId) || (me.level === 1 ? me.id : '');
     if (me.level === 1) sup = me.id;
     var fields = {
-      SiteID: site.id, SiteName: site.name, StartTime: start, FromDate: from, ToDate: to, SkipOffDays: req.skipOff === false ? 'FALSE' : 'TRUE',
+      SiteID: site.id, SiteName: site.name, StartTime: start, EndTime: end || '', FromDate: from, ToDate: to, SkipOffDays: req.skipOff === false ? 'FALSE' : 'TRUE',
       Crew: crew.join(','), SupervisorID: sup, Note: str(req.note).slice(0, 200), Status: 'Active', UpdatedAt: ctx.now,
     };
     var plan;
@@ -1063,8 +1075,9 @@ var RTA_CORE = (function () {
    * every LateReminderEvery minutes until LateReminderFor minutes after the start.
    * doneDate = the date the worker already clocked in (no alarms that day).
    */
-  function alarmList(plans, P, doneDate) {
+  function alarmList(plans, P, doneDate, open) {
     var out = [], seen = {};
+    if (open && open.inMs) clockOutAlarms(open, P).forEach(function (a) { out.push(a); });
     var every = Math.max(5, Number(P.LateReminderEvery) || 15), span = Math.max(0, Math.min(600, P.LateReminderFor == null || P.LateReminderFor === '' ? 120 : Number(P.LateReminderFor) || 0));
     (plans || []).forEach(function (p) {
       if (!p || !p.startMs || p.date === doneDate) return;
@@ -1084,6 +1097,86 @@ var RTA_CORE = (function () {
     });
     return out.sort(function (a, b) { return a.at - b.at; });
   }
+  /** Normal day length on site: paid hours plus the lunch break when it applies (weekday 9 h, Saturday 5 h). */
+  function dayLengthMin(type, P) {
+    var h = type === 'Saturday' ? P.SaturdayHours : P.NormalHours;
+    if (!(h > 0)) h = P.NormalHours || 8;
+    return Math.round(h * 60 + (h > P.BreakAfterHours ? P.BreakMinutes : 0));
+  }
+  /** When this open shift should finish: the plan's finish time, or a normal day after clock-in. */
+  function finishFor(ctx, s) {
+    var pl = plansFor(ctx, s.pid, s.date).filter(function (p) { return p.end; })[0];
+    var fin = pl ? ctx.K.at(s.date, pl.end) : null;
+    if (!fin || fin < s.inMs + 30 * 60000) fin = s.inMs + dayLengthMin(dayType(s.date, ctx.P, ctx.hol), ctx.P) * 60000;
+    return fin;
+  }
+  function openInfo(ctx, s) { return { id: s.id, inMs: s.inMs, siteName: s.inSite, finishMs: finishFor(ctx, s) }; }
+  /** "Clock out" reminders for an open shift: at the finish time, then every ClockOutReminderEvery minutes. */
+  function clockOutAlarms(open, P) {
+    var every = Math.max(10, Number(P.ClockOutReminderEvery) || 30);
+    var span = Math.max(0, Math.min(720, P.ClockOutReminderFor == null || P.ClockOutReminderFor === '' ? 240 : Number(P.ClockOutReminderFor) || 0));
+    if (!span && P.ClockOutReminderFor !== undefined && Number(P.ClockOutReminderFor) === 0) return [];
+    var out = [], site = open.siteName || 'site', fin = open.finishMs;
+    var since = function (at) { return fDurText(Math.round((at - open.inMs) / 60000)); };
+    out.push({ key: 'out|' + open.id + '|0', k: 0, at: fin, date: '', kind: 'out', title: 'Work ends now · clock out',
+      body: 'Clock out on the app when you leave ' + site + '. Doing overtime? Clock out when you finish.', loud: false, insist: false });
+    for (var m = every; m <= span; m += every) {
+      var at = fin + m * 60000;
+      out.push({ key: 'out|' + open.id + '|' + m, k: -m, at: at, date: '', kind: 'out', title: 'Still clocked in',
+        body: 'Clocked in at ' + site + ' for ' + since(at) + '. Clock out on the app when you leave site.', loud: false, insist: false });
+    }
+    return out;
+  }
+  /** Location check times for an open shift: at the planned start (if clocked in before it), then every GeoCheckEveryMinutes after clock-in. */
+  function geoChecks(shiftId, inMs, startMs, P, now) {
+    var every = P.GeoCheckEveryMinutes == null || P.GeoCheckEveryMinutes === '' ? 60 : Number(P.GeoCheckEveryMinutes) || 0;
+    if (!(every > 0) || !inMs) return [];
+    every = Math.max(15, every);
+    var list = [], seen = {};
+    var add = function (at) { var k = Math.round(at / 60000); if (seen[k]) return; seen[k] = 1; list.push({ key: 'geo|' + shiftId + '|' + k, at: at, shiftId: shiftId }); };
+    if (startMs && startMs > inMs + 5 * 60000) add(startMs);
+    for (var at = inMs + every * 60000; at <= inMs + 16 * 3600000; at += every * 60000) add(at);
+    return list.filter(function (c) { return c.at > (now || 0) - 60000; }).sort(function (a, b) { return a.at - b.at; }).slice(0, 20);
+  }
+  /**
+   * A phone's location check while clocked in. Away from the site (or location blocked/off) adds a flag to the shift
+   * so the supervisor sees it. Every check is written to the shift's GeoLog.
+   */
+  function geoCheck(ctx, req) {
+    var me = ctx.me, K = ctx.K, P = ctx.P;
+    var mine = shifts(ctx).filter(function (s) { return s.pid === me.id; });
+    var at = num(req.at) || ctx.now;
+    if (at > ctx.now + 300000) at = ctx.now;
+    var s = mine.filter(function (x) { return x.id === str(req.shiftId); })[0] || mine.filter(isOpen).sort(function (a, b) { return b.inMs - a.inMs; })[0];
+    if (!s || s.inMs == null || at < s.inMs) return { skipped: 'no shift' };
+    var eff = effective(s, K);
+    if (eff.outMs != null && at > eff.outMs + 120000) return { skipped: 'clocked out' };
+    var result = str(req.result) || 'ok', lat = num(req.lat), lng = num(req.lng), acc = num(req.acc);
+    var site = sites(ctx.db, true).filter(function (x) { return x.id === s.inSiteId; })[0];
+    var ref = site ? { lat: site.lat, lng: site.lng, r: site.radius } : null;
+    if (!ref && s.inGps) { var g = s.inGps.split(/[ ,]+/); if (num(g[0]) != null && num(g[1]) != null) ref = { lat: num(g[0]), lng: num(g[1]), r: P.DefaultSiteRadiusM || 150 }; }
+    var hm = K.fmt(at, 'HH:mm'), t12 = hm12(hm), line, flag = '';
+    if (result === 'ok' && lat != null && lng != null) {
+      if (!ref) line = hm + ' ok (no site to compare)';
+      else {
+        var d = Math.round(distM(lat, lng, ref.lat, ref.lng)), slack = Math.min(acc || 0, 150);
+        var inside = d - slack <= ref.r;
+        line = hm + (inside ? ' on site ' : ' AWAY ') + fDist(d) + (acc != null ? ' ±' + Math.round(acc) + 'm' : '');
+        if (!inside) flag = 'Away from site at ' + t12 + ', ' + fDist(d);
+      }
+    } else if (result === 'noperm') { line = hm + ' blocked (location not allowed all the time)'; flag = 'Location check blocked at ' + t12; }
+    else if (result === 'off') { line = hm + ' phone location off'; flag = 'Phone location off at ' + t12; }
+    else line = hm + ' no GPS fix';
+    if (str(req.source) === 'web') line += ' (app)';
+    var log = s.geoLog ? s.geoLog.split('; ') : [];
+    if (log.some(function (x) { return x.slice(0, 5) === hm; })) return { duplicate: true };
+    log.push(line);
+    var patch = { GeoLog: log.slice(-40).join('; ') };
+    if (flag && !(s.flags || '').split('; ').some(function (f) { return f === flag; })) patch.Flags = joinFlags(s.flags, flag);
+    setShift(ctx, s, patch);
+    return { inside: !flag, line: line };
+  }
+
   function fDurText(m) { var h = Math.floor(m / 60), r = m % 60; return (h ? h + ' h' + (r ? ' ' : '') : '') + (r ? r + ' min' : ''); }
 
   /** Marks shifts left open too long as missed clock-out (runs from the reminder job every 30 min). */
@@ -1108,7 +1201,8 @@ var RTA_CORE = (function () {
       inSite: s.inSite, outSite: s.outSite, inSiteId: s.inSiteId, inDist: s.inDist, outDist: s.outDist, inGps: s.inGps, outGps: s.outGps,
       inPhoto: s.inPhoto, outPhoto: s.outPhoto, adjIn: s.adjIn, adjOut: s.adjOut, planStart: s.planStart,
       workedH: s.workedH, normalH: s.normalH, otH: s.otH, holH: s.holH, lateMin: s.lateMin, dayType: s.dayType, flags: s.flags,
-      status: s.status, open: isOpen(s), notes: s.notes, waiting: waitingFor(ctx, s),
+      status: s.status, open: isOpen(s), notes: s.notes, waiting: waitingFor(ctx, s), geoLog: s.geoLog,
+      finishMs: isOpen(s) ? finishFor(ctx, s) : null,
       verifiedBy: s.verifiedBy ? nm(s.verifiedBy) : '', verifiedAt: s.verifiedAt, checkedBy: s.checkedBy ? nm(s.checkedBy) : '', checkedAt: s.checkedAt,
       approvedBy: s.approvedBy ? nm(s.approvedBy) : '', approvedAt: s.approvedAt,
     };
@@ -1124,7 +1218,7 @@ var RTA_CORE = (function () {
   function planView(ctx, pl) {
     var dates = [];
     for (var d = pl.from < ctx.today ? ctx.today : pl.from, i = 0; d <= pl.to && i < 70; d = addDays(d, 1), i++) if (planOn(pl, d, ctx.P, ctx.hol)) dates.push(d);
-    return { id: pl.id, siteId: pl.siteId, siteName: pl.siteName, start: pl.start, from: pl.from, to: pl.to, skipOff: pl.skipOff, crew: pl.crew,
+    return { id: pl.id, siteId: pl.siteId, siteName: pl.siteName, start: pl.start, end: pl.end, from: pl.from, to: pl.to, skipOff: pl.skipOff, crew: pl.crew,
       supervisorId: pl.supervisorId, note: pl.note, status: pl.status, createdBy: pl.createdBy, updatedAt: pl.updatedAt, nextDates: dates.slice(0, 7),
       today: planOn(pl, ctx.today, ctx.P, ctx.hol) };
   }
@@ -1141,7 +1235,7 @@ var RTA_CORE = (function () {
     for (var i = 0; i < 8; i++) {
       var d = addDays(today, i);
       plansFor(ctx, me.id, d).forEach(function (pl) {
-        upcoming.push({ planId: pl.id, date: d, start: pl.start, startMs: K.at(d, pl.start), siteId: pl.siteId, siteName: pl.siteName, note: pl.note,
+        upcoming.push({ planId: pl.id, date: d, start: pl.start, startMs: K.at(d, pl.start), end: pl.end, endMs: pl.end ? K.at(d, pl.end) : null, siteId: pl.siteId, siteName: pl.siteName, note: pl.note,
           supervisor: ctx.map[pl.supervisorId] ? ctx.map[pl.supervisorId].name : '',
           crew: pl.crew.filter(function (c) { return c !== me.id && ctx.map[c]; }).map(function (c) { return ctx.map[c].name; }) });
       });
@@ -1151,7 +1245,8 @@ var RTA_CORE = (function () {
     return {
       open: open ? shiftView(ctx, open) : null,
       clockedToday: clockedToday,
-      alarms: alarmList(upcoming, ctx.P, clockedToday ? today : ''),
+      alarms: alarmList(upcoming, ctx.P, clockedToday ? today : '', open ? openInfo(ctx, open) : null),
+      checks: open ? geoChecks(open.id, open.inMs, startFor(ctx, me.id, open.date, []) ? K.at(open.date, startFor(ctx, me.id, open.date, [])) : null, ctx.P, ctx.now) : [],
       pay: me.role === 'Worker' ? otPay(ctx, mine, month) : null,
       month: { month: month, days: Object.keys(days).length, workedH: sum('workedH'), normalH: sum('normalH'), otH: sum('otH'), holH: sum('holH'),
         late: inMonth.filter(function (s) { return s.lateMin > 0; }).length, pending: inMonth.filter(function (s) { return s.status !== 'Approved'; }).length },
@@ -1689,7 +1784,7 @@ var RTA_CORE = (function () {
   /* ---------------------------------------------------------------- */
   /* Request router                                                   */
   /* ---------------------------------------------------------------- */
-  var MUTATING = { punch: 1, 'plan.save': 1, 'plan.cancel': 1, 'shift.decide': 1, 'shift.bulk': 1, 'site.add': 1, 'site.save': 1, 'holiday.save': 1, 'holiday.addSL': 1,
+  var MUTATING = { punch: 1, 'plan.save': 1, 'plan.cancel': 1, 'shift.decide': 1, 'shift.bulk': 1, 'site.add': 1, 'site.save': 1, 'holiday.save': 1, 'holiday.addSL': 1, 'geo.check': 1,
     'person.save': 1, 'person.resetPhone': 1, 'settings.save': 1, 'wa.token': 1, 'wa.test': 1, 'jobs.install': 1, 'reports.send': 1, 'recalc': 1, login: 1 };
 
   function route(db, env, req) {
@@ -1710,6 +1805,7 @@ var RTA_CORE = (function () {
     else if (a === 'site.save') extra = saveSite(ctx, req);
     else if (a === 'holiday.save') extra = saveHoliday(ctx, req);
     else if (a === 'holiday.addSL') extra = addSLHolidays(ctx, req);
+    else if (a === 'geo.check') extra = geoCheck(ctx, req);
     else if (a === 'person.save') extra = savePerson(ctx, req);
     else if (a === 'person.resetPhone') extra = resetPhone(ctx, req);
     else if (a === 'settings.save') extra = saveSettings(ctx, req);
@@ -1752,7 +1848,7 @@ var RTA_CORE = (function () {
   return {
     NOTICE: NOTICE, ROLES: ROLES, SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DATE_COLS: DATE_COLS, DAY_COLS: DAY_COLS, TIME_COLS: TIME_COLS, TEXT_COLS: TEXT_COLS,
     MUTATING: MUTATING, route: route, makeCtx: makeCtx, reminderTick: reminderTick, closeStale: closeStale, reportJobs: reportJobs,
-    alarmList: alarmList, slHolidayList: slHolidayList, SL_HOLIDAY_YEARS: Object.keys(SL_HOLIDAYS), calcDay: calcDay, coordsIn: coordsIn, dayType: dayType, hourlyRate: hourlyRate, distM: distM, addDays: addDays, weekStart: weekStart, prevMonth: prevMonth,
+    alarmList: alarmList, geoChecks: geoChecks, dayLengthMin: dayLengthMin, slHolidayList: slHolidayList, SL_HOLIDAY_YEARS: Object.keys(SL_HOLIDAYS), calcDay: calcDay, coordsIn: coordsIn, dayType: dayType, hourlyRate: hourlyRate, distM: distM, addDays: addDays, weekStart: weekStart, prevMonth: prevMonth,
     monthRows: monthRows, MONTH_HEAD: MONTH_HEAD, recalcDay: recalcDay, monthEnd: monthEnd,
     dayLabel: dayLabel, monthLabel: monthLabel, rangeLabel: rangeLabel, normHHmm: normHHmm, hm12: hm12, settings: settings, people: people, byId: byId, recalcAll: recalcAll,
   };
@@ -2267,11 +2363,48 @@ function doneDate() {
     queue().some(function (x) { return S.cred && x.id === S.cred.id && x.type === 'IN' && ymd(x.deviceTime) === today; });
   return done ? today : '';
 }
+/** The shift this phone is clocked in on (server, or a clock-in still waiting to upload), with its finish time. */
+function openForAlarms() {
+  var w = S.st && S.st.worker; if (!w || !S.cred) return null;
+  var o = w.open ? { id: w.open.id, inMs: w.open.inMs, siteName: w.open.inSite, finishMs: w.open.finishMs, date: w.open.date } : null;
+  queue().filter(function (x) { return x.id === S.cred.id; }).forEach(function (x) {
+    o = x.type === 'IN' ? { id: '', inMs: x.deviceTime, siteName: x.siteName, finishMs: null, date: ymd(x.deviceTime) } : null;
+  });
+  if (o && !o.finishMs) {
+    var pl = w.plans.filter(function (p) { return p.date === o.date && p.endMs; })[0];
+    o.finishMs = pl && pl.endMs > o.inMs + 30 * 60000 ? pl.endMs : o.inMs + C.dayLengthMin(C.dayType(o.date, cfg(), holSet()), cfg()) * 60000;
+  }
+  return o;
+}
 function myAlarms() {
   var w = S.st && S.st.worker; if (!w) return [];
-  return C.alarmList(w.plans, cfg(), doneDate());
+  return C.alarmList(w.plans, cfg(), doneDate(), openForAlarms());
+}
+function myChecks() {
+  var o = openForAlarms(); if (!o) return [];
+  var w = S.st.worker, pl = w.plans.filter(function (p) { return p.date === o.date; })[0];
+  return C.geoChecks(o.id, o.inMs, pl ? pl.startMs : null, cfg(), now() - 3 * 60000);
 }
 setInterval(function () { Alerts.check(); }, 10000);
+var GeoWeb = {
+  busy: false,
+  tick: function () {
+    if (NATIVE || MODE !== 'live' || GeoWeb.busy || !S.st || !S.st.worker || !S.st.worker.open || !navigator.geolocation) return;
+    var t = now(), done = store.get('geoDone', {}), due = myChecks().filter(function (c) { return c.at <= t && t - c.at < 50 * 60000 && !done[c.key]; })[0];
+    if (!due) return;
+    GeoWeb.busy = true;
+    var send = function (body) {
+      done[due.key] = t;
+      Object.keys(done).forEach(function (k) { if (t - done[k] > 2 * 86400000) delete done[k]; });
+      store.set('geoDone', done);
+      call('geo.check', Object.assign({ shiftId: due.shiftId, at: t, source: 'web' }, body)).catch(function () {}).then(function () { GeoWeb.busy = false; });
+    };
+    if (G.fix && !G.fix.demo && t - G.fix.got < 120000) { send({ result: 'ok', lat: G.fix.lat, lng: G.fix.lng, acc: G.fix.acc }); return; }
+    navigator.geolocation.getCurrentPosition(function (p) { send({ result: 'ok', lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }); },
+      function (e) { send({ result: e && e.code === 1 ? 'noperm' : 'nofix' }); }, { enableHighAccuracy: true, timeout: 30000, maximumAge: 60000 });
+  },
+};
+setInterval(function () { try { GeoWeb.tick(); } catch (e) { GeoWeb.busy = false; } }, 30000);
 document.addEventListener('pointerdown', function () { if (Alerts.on) Alerts.audio(); }, { once: true });
 
 /* =================================================================
@@ -2375,6 +2508,7 @@ function nativeSync() {
     var w = S.st.worker, dd = doneDate();
     var payload = JSON.stringify({
       alarms: myAlarms(),
+      checks: myChecks(),
       plans: w ? w.plans.map(function (p) { return { planId: p.planId, date: p.date, start: p.start, startMs: p.startMs, siteName: p.siteName }; }) : [],
       minutes: cfg().ReminderList || [10, 5, 0], openToday: !!dd, doneDate: dd, today: S.st.today,
     });
@@ -2386,7 +2520,8 @@ function nativeSync() {
   } catch (e) { /* ignore */ }
 }
 function nativeControls() {
-  var n = 0, batt = true, exact = true, last = 0, setup = typeof NATIVE.openAutostart === 'function';
+  var n = 0, batt = true, exact = true, last = 0, setup = typeof NATIVE.openAutostart === 'function', bgLoc = true;
+  try { if (typeof NATIVE.hasBgLocation === 'function') bgLoc = NATIVE.hasBgLocation(); } catch (e) { /* ignore */ }
   try { n = NATIVE.alarmCount(); batt = NATIVE.isIgnoringBattery(); exact = NATIVE.canExactAlarms(); if (typeof NATIVE.lastSync === 'function') last = Number(NATIVE.lastSync()) || 0; } catch (e) { /* ignore */ }
   return '<div class="small" style="opacity:.85">Phone alarms on · ' + n + ' set' + (last ? ' · plans checked ' + (ymd(last) === S.st.today ? fTime(last) : fDay(ymd(last)) + ' ' + fTime(last)) : '') + '.</div>' +
     (setup ? '<div class="small" style="opacity:.85">If alarms stop after "close all apps", tap Phone setup and turn on Auto-start (or "No restrictions") for Regen Attendance.</div>' : '') +
@@ -2394,7 +2529,9 @@ function nativeControls() {
     '<button class="btn slim" data-act="nativeTest">Test alarm</button>' +
     (setup ? '<button class="btn slim" data-act="nativeSetup">Phone setup</button>' : '') +
     (batt ? '' : '<button class="btn slim sun" data-act="nativeBattery">Turn off battery saving</button>') +
-    (exact ? '' : '<button class="btn slim sun" data-act="nativeExact">Allow alarms</button>') + '</div>';
+    (exact ? '' : '<button class="btn slim sun" data-act="nativeExact">Allow alarms</button>') +
+    (bgLoc || !(+cfg().GeoCheckEveryMinutes > 0) ? '' : '<button class="btn slim sun" data-act="nativeLocation">Allow location all the time</button>') + '</div>' +
+    (bgLoc || !(+cfg().GeoCheckEveryMinutes > 0) ? '' : '<div class="small" style="opacity:.85">The hourly site check needs location set to <b>Allow all the time</b>. Otherwise your shifts are flagged "Location check blocked".</div>');
 }
 function afterRender() {
   if (gpsWanted()) { startGPS(); renderGps(); } else stopGPS();
@@ -2427,6 +2564,12 @@ function localOpen() {
   queue().filter(function (x) { return x.id === S.cred.id; }).forEach(function (x) { open = x.type === 'IN' ? { inMs: x.deviceTime, site: x.siteName, pending: true } : null; });
   return open;
 }
+function finishLine() {
+  var o = openForAlarms(); if (!o || !o.finishMs) return '';
+  var t = now(), every = +cfg().GeoCheckEveryMinutes;
+  return '<div class="small' + (t > o.finishMs ? '' : ' muted') + '" style="margin-top:4px' + (t > o.finishMs ? ';color:var(--warn);font-weight:600' : '') + '">' + (t > o.finishMs ? 'Finish time was ' + esc(fTime(o.finishMs)) + '. Clock out when you leave site.' : 'Finish about ' + esc(fTime(o.finishMs)) + '. Clock out when you leave.') + '</div>' +
+    (every > 0 ? '<div class="small muted">Location is checked every ' + (every % 60 ? every + ' min' : (every / 60 === 1 ? 'hour' : every / 60 + ' hours')) + ' while you are clocked in.</div>' : '');
+}
 function todayEstimate() {
   var w = S.st.worker, P = cfg(), today = S.st.today, t = now();
   var list = (w.today || []).filter(function (s) { return s.status !== 'Rejected'; }).map(function (s) { return { inMs: s.effIn, outMs: s.effOut, open: !!s.open, rejected: false }; });
@@ -2448,7 +2591,7 @@ function nextHTML() {
   if (!p) return '<section class="card"><h2>Next start</h2><div class="empty">No site start time set for you this week. Your supervisor sets it in the app.</div>' + alertsLine() + '</section>';
   var isToday = p.date === S.st.today, future = p.startMs > t;
   return '<section class="next"><div class="lbl">' + (isToday ? 'Today' : esc(fDay(p.date))) + ' · start time</div>' +
-    '<div class="row spread"><div class="big">' + esc(C.hm12(p.start)) + '</div>' + (future && p.startMs - t < 12 * 3600000 ? '<div class="cd" data-until="' + p.startMs + '"></div>' : '') + '</div>' +
+    '<div class="row spread"><div class="big">' + esc(C.hm12(p.start)) + (p.end ? '<span class="big-to"> – ' + esc(C.hm12(p.end)) + '</span>' : '') + '</div>' + (future && p.startMs - t < 12 * 3600000 ? '<div class="cd" data-until="' + p.startMs + '"></div>' : '') + '</div>' +
     '<div>' + esc(p.siteName) + (p.note ? ' · ' + esc(p.note) : '') + (p.supervisor ? '<br><span style="opacity:.75">Supervisor: ' + esc(p.supervisor) + '</span>' : '') + '</div>' +
     (p.crew && p.crew.length ? '<div class="crew"><span class="lbl">Crew with you</span>' + p.crew.map(function (n) { return '<span class="crew-chip">' + esc(n) + '</span>'; }).join('') + '</div>' : '') +
     (isToday && !future && !doneDate() && t - p.startMs < 12 * 3600000 ? '<div class="late-note">Started ' + esc(agoText(t - p.startMs)) + ' ago. You have not clocked in yet.</div>' : '') +
@@ -2469,7 +2612,7 @@ function viewClock() {
   return (q.length ? '<div class="banner">' + q.length + ' punch' + (q.length > 1 ? 'es' : '') + ' saved on this phone, waiting for signal. They upload automatically. <button class="btn slim" data-act="flush" style="margin-left:6px">Upload now</button></div>' : '') +
     nextHTML() +
     '<section class="card">' + clockHTML() +
-      '<div class="status">' + (open ? '<div><span class="state on">On site</span><div class="small muted" style="margin-top:6px">Since ' + esc(fTime(open.inMs)) + (open.site ? ' · ' + esc(open.site) : '') + (open.pending ? ' · not uploaded yet' : '') + '</div></div><div class="elapsed" data-since="' + open.inMs + '"></div>'
+      '<div class="status">' + (open ? '<div><span class="state on">On site</span><div class="small muted" style="margin-top:6px">Since ' + esc(fTime(open.inMs)) + (open.site ? ' · ' + esc(open.site) : '') + (open.pending ? ' · not uploaded yet' : '') + '</div>' + finishLine() + '</div><div class="elapsed" data-since="' + open.inMs + '"></div>'
         : '<div><span class="state off">Not clocked in</span></div>') + '</div></section>' +
     '<section class="card" id="punch-card"><div id="gps"></div>' +
       '<div class="field"><label for="site">Site</label><select id="site">' + sites.map(function (s) { return '<option value="' + esc(s.id) + '"' + (S.site === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('') +
@@ -2620,7 +2763,7 @@ function viewToday() {
     var sh = todays.filter(function (s) { return s.pid === pid; }), person = pm[pid] || { name: pid };
     var startMs = atTime(today, p.start), status, right = '';
     var o = sh.filter(function (s) { return s.open; })[0], done = sh.filter(function (s) { return !s.open && s.effOut != null; });
-    if (o) { status = '<span class="chip live">On site</span> since ' + esc(fTime(o.inMs)) + (o.inSite && o.inSiteId !== p.siteId ? ' · at ' + esc(o.inSite) : ''); right = '<span data-since="' + o.inMs + '"></span>'; }
+    if (o) { status = '<span class="chip live">On site</span> since ' + esc(fTime(o.inMs)) + (o.inSite && o.inSiteId !== p.siteId ? ' · at ' + esc(o.inSite) : '') + (o.finishMs && t > o.finishMs ? ' <span class="chip warn">Past finish · ' + esc(agoText(t - o.finishMs)) + '</span>' : ''); right = '<span data-since="' + o.inMs + '"></span>'; }
     else if (done.length) { status = '<span class="chip ok">Finished</span> ' + esc(fTime(done[0].effIn) + ' – ' + fTime(done[done.length - 1].effOut)); right = fH(done.reduce(function (a, s) { return a + s.workedH; }, 0)) + ' h'; }
     else if (t < startMs) status = '<span class="chip">Not in yet</span> starts in ' + esc(fIn(startMs));
     else { notIn++; status = '<span class="chip bad">Not in</span> ' + Math.round((t - startMs) / 60000) + ' min after start'; }
@@ -2633,7 +2776,7 @@ function viewToday() {
   var planCards = plansToday.map(function (p) {
     var startMs = atTime(today, p.start);
     return '<section class="card plan-card"><div class="plan-head"><div><h2>' + esc(p.siteName) + '</h2><div class="small muted">' + (p.supervisorId ? 'Supervisor ' + esc(first(pname(p.supervisorId))) + ' · ' : '') + p.crew.length + ' in crew' + (p.note ? ' · ' + esc(p.note) : '') + '</div></div>' +
-      '<div style="text-align:right"><div class="plan-time">' + esc(C.hm12(p.start)) + '</div>' + (startMs > t ? '<div class="small muted">in <span data-until="' + startMs + '"></span></div>' : '<div class="small muted">started</div>') + '</div></div>' +
+      '<div style="text-align:right"><div class="plan-time">' + esc(C.hm12(p.start)) + '</div>' + (p.end ? '<div class="small muted">to ' + esc(C.hm12(p.end)) + '</div>' : '') + (startMs > t ? '<div class="small muted">in <span data-until="' + startMs + '"></span></div>' : '<div class="small muted">started</div>') + '</div></div>' +
       '<div class="crew ledger">' + p.crew.map(function (pid) { return crewRow(p, pid); }).join('') + '</div></section>';
   }).join('');
   var others = onSite.filter(function (s) { return !inPlan[s.pid]; });
@@ -2667,11 +2810,11 @@ function newPlan() {
   var m = me(), sup = m.level === 1 ? m.id : '';
   if (!sup) { var sups = S.st.board.people.filter(function (p) { return p.role === 'Supervisor' && p.active; }); if (sups.length === 1) sup = sups[0].id; }
   var tomorrow = C.addDays(S.st.today, 1);
-  return { id: '', siteId: '', start: cfg().WorkStart || '08:00', from: tomorrow, to: tomorrow, skipOff: true, crew: sup ? defaultCrew(sup) : [], supervisorId: sup, note: '', notify: true };
+  return { id: '', siteId: '', start: cfg().WorkStart || '08:00', end: '', from: tomorrow, to: tomorrow, skipOff: true, crew: sup ? defaultCrew(sup) : [], supervisorId: sup, note: '', notify: true };
 }
 function syncPlanForm() {
   var e = S.planEdit; if (!e || !$('#pl-site')) return;
-  e.siteId = $('#pl-site').value; e.start = $('#pl-start').value; e.from = $('#pl-from').value; e.to = $('#pl-to').value || e.from;
+  e.siteId = $('#pl-site').value; e.start = $('#pl-start').value; e.end = $('#pl-end') ? $('#pl-end').value : ''; e.from = $('#pl-from').value; e.to = $('#pl-to').value || e.from;
   e.skipOff = $('#pl-skip').checked; e.note = $('#pl-note').value;
   e.notify = $('#pl-notify') ? $('#pl-notify').checked : false;
   if ($('#pl-sup')) e.supervisorId = $('#pl-sup').value;
@@ -2691,6 +2834,7 @@ function planForm() {
       '<div class="field"><label for="pl-site">Site</label><select id="pl-site"><option value="">Choose a site…</option>' + allSites.map(function (s) { return '<option value="' + esc(s.id) + '"' + (e.siteId === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('') + '</select>' +
         '<button class="text-btn" data-act="siteHere" type="button" style="padding-left:0">+ Add a new site</button></div>' +
       '<div class="field"><label for="pl-start">Start time</label><input id="pl-start" type="time" value="' + esc(e.start) + '"></div>' +
+      '<div class="field"><label for="pl-end">Finish time <span class="muted" style="font-weight:400">(optional)</span></label><input id="pl-end" type="time" value="' + esc(e.end || '') + '"></div>' +
       '<div class="field"><label for="pl-from">From</label><input id="pl-from" type="date" min="' + esc(e.id ? '' : S.st.today) + '" value="' + esc(e.from) + '"></div>' +
       '<div class="field"><label for="pl-to">To (same day for one day)</label><input id="pl-to" type="date" value="' + esc(e.to) + '"></div>' +
     '</div>' +
@@ -2705,6 +2849,7 @@ function planForm() {
       }).join('') + '</div></div>' +
     '<div class="field"><label for="pl-note">Note for the crew <span class="muted" style="font-weight:400">(optional)</span></label><input id="pl-note" type="text" maxlength="200" placeholder="e.g. Bring the ladder and DC cable" value="' + esc(e.note) + '"></div>' +
     (canPlanNotice ? '<label class="inline-check"><input id="pl-notify" type="checkbox"' + (e.notify ? ' checked' : '') + '> Tell the crew on WhatsApp now</label>' : '') +
+    '<div class="small muted">Clock-out reminders ring at the finish time' + (+P.ClockOutReminderFor ? ', then every ' + P.ClockOutReminderEvery + ' min while still clocked in' : '') + '. No finish time: ' + fH(C.dayLengthMin('Weekday', P) / 60) + ' h after clock-in (Saturday ' + fH(C.dayLengthMin('Saturday', P) / 60) + ' h).</div>' +
     '<div class="small muted">WhatsApp reminders go ' + (P.ReminderList || [10, 5, 0]).map(function (k) { return k ? k + ' min before' : 'at the start time'; }).join(', ') + ' on each day of the plan.' + (P.WhatsAppEnabled ? '' : ' <b>WhatsApp is not switched on yet</b>; alerts only sound in the app.') + '</div>' +
     '<div class="row"><button class="btn primary" data-act="planSave">' + (e.id ? 'Save changes' : 'Save plan') + '</button><button class="btn" data-act="planClose">Cancel</button></div></section>';
 }
@@ -2784,6 +2929,10 @@ function openShift(id) {
     '<div class="tiles"><div class="tile"><b>' + fH(s.workedH) + '</b><span>Worked h</span></div><div class="tile"><b>' + fH(s.normalH) + '</b><span>Normal h</span></div><div class="tile hl"><b>' + fH(s.otH) + '</b><span>OT h</span></div><div class="tile"><b>' + fH(s.holH) + '</b><span>Holiday h</span></div></div>' +
     (trail.length ? '<div class="trail">' + trail.map(function (x) { return '<div>' + x + '</div>'; }).join('') + '</div>' : '') +
     side('Clock in', s.inMs, s.inSite, s.inDist, s.inGps, s.inPhoto) + side('Clock out', s.outMs, s.outSite, s.outDist, s.outGps, s.outPhoto) +
+    (s.geoLog ? '<div class="geolog"><h2>Location checks</h2>' + s.geoLog.split('; ').map(function (x) {
+      var bad = / AWAY |blocked|location off/.test(x), parts = x.split(' ');
+      return '<div class="gl' + (bad ? ' bad' : '') + '"><b>' + esc(C.hm12(parts[0])) + '</b><span>' + esc(parts.slice(1).join(' ').replace(/^on site /, 'On site · ').replace(/^AWAY /, 'Away · ')) + '</span></div>';
+    }).join('') + '</div>' : '') +
     (s.notes ? '<div class="notes">' + esc(s.notes) + '</div>' : '') +
     (buttons ? '<div class="card" style="padding:12px"><h2>' + (can.edit ? 'Correct the times' : 'Decision') + '</h2>' +
       (can.edit ? '<div class="small muted">Leave empty to keep the recorded time. 24 h, e.g. 17:30. After midnight: ' + esc(C.addDays(s.date, 1)) + ' 01:15.</div>' +
@@ -3048,6 +3197,7 @@ document.addEventListener('click', async function (e) {
   if (a === 'switchRole') { closeModal(); S.st = null; renderLogin(); }
   if (a === 'logout') { if (NATIVE) { try { NATIVE.logout(); } catch (e2) { /* ignore */ } lastNative = null; } if (MODE === 'live') { store.del('cred'); store.del('state'); } S.cred = null; S.st = null; resetPunch(); closeModal(); renderLogin(); }
   if (a === 'install') { await doInstall(); return; }
+  if (a === 'nativeLocation') { try { NATIVE.openAppSettings(); } catch (e) { /* ignore */ } toast('Tap Permissions → Location → Allow all the time, then come back.'); return; }
   if (a === 'refresh') await act(el, async function () { await flushQueue(); await call('state'); render(); toast('Updated ' + fTime(now())); });
   if (a === 'tab') { S.tab = el.dataset.tab; S.detailPid = null; S.confirm = ''; window.scrollTo(0, 0); render(); }
   if (a === 'flush') await flushQueue();
@@ -3069,13 +3219,13 @@ document.addEventListener('click', async function (e) {
   if (a === 'planClose') { S.planEdit = null; render(); }
   if (a === 'planEdit') {
     var p = S.st.board.plans.filter(function (x) { return x.id === el.dataset.id; })[0];
-    if (p) { S.planEdit = { id: p.id, siteId: p.siteId, start: p.start, from: p.from, to: p.to, skipOff: p.skipOff, crew: p.crew.slice(), supervisorId: p.supervisorId, note: p.note, notify: false }; window.scrollTo(0, 0); render(); }
+    if (p) { S.planEdit = { id: p.id, siteId: p.siteId, start: p.start, end: p.end || '', from: p.from, to: p.to, skipOff: p.skipOff, crew: p.crew.slice(), supervisorId: p.supervisorId, note: p.note, notify: false }; window.scrollTo(0, 0); render(); }
   }
   if (a === 'planSave') {
     syncPlanForm();
     var pe = S.planEdit;
     await act(el, async function () {
-      var r = await call('plan.save', { planId: pe.id, siteId: pe.siteId, start: pe.start, from: pe.from, to: pe.to, skipOff: pe.skipOff, crew: pe.crew, supervisorId: pe.supervisorId, note: pe.note, notify: pe.notify });
+      var r = await call('plan.save', { planId: pe.id, siteId: pe.siteId, start: pe.start, end: pe.end, from: pe.from, to: pe.to, skipOff: pe.skipOff, crew: pe.crew, supervisorId: pe.supervisorId, note: pe.note, notify: pe.notify });
       S.planEdit = null; render();
       toast('Plan saved. ' + pe.crew.length + ' in crew get reminders.' + (r.notified ? ' WhatsApp sent to ' + r.notified + '.' : ''));
     });
