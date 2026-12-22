@@ -314,6 +314,15 @@ input[type=time], input[type=date], input[type=email], textarea { width: 100%; m
 .paydays summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
 .ok-t { color: var(--in); }
 
+/* install + holidays */
+[data-install-slot]:empty { display: none; }
+.install { border-color: color-mix(in srgb, #009846 45%, var(--line)); }
+.steps { margin: 0; padding-left: 22px; display: grid; gap: 8px; }
+label.check { display: flex; gap: 10px; align-items: center; font-weight: 500; }
+label.check input { width: 22px; height: 22px; flex: none; }
+.slyear { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.slyear .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
 </style>
 </head>
 <body>
@@ -1589,6 +1598,51 @@ var RTA_CORE = (function () {
     audit(ctx, 'site.edit', str(req.siteId), name + ' r=' + radius + (patch.Latitude != null ? ' moved to ' + patch.Latitude + ',' + patch.Longitude : ''));
     return { done: 'Saved' };
   }
+  /**
+   * Sri Lanka holidays from the government gazette / Central Bank lists.
+   * M = mercantile holiday (private sector), P = full moon Poya day (common holiday for all employees).
+   */
+  var SL_HOLIDAYS = {
+    2026: [['2026-01-03', 'Duruthu Full Moon Poya Day', 'P'], ['2026-01-15', 'Tamil Thai Pongal Day', 'M'], ['2026-02-01', 'Nawam Full Moon Poya Day', 'P'],
+      ['2026-02-04', 'Independence Day', 'M'], ['2026-03-02', 'Medin Full Moon Poya Day', 'P'], ['2026-04-01', 'Bak Full Moon Poya Day', 'P'],
+      ['2026-04-13', 'Day Prior to Sinhala and Tamil New Year Day', 'M'], ['2026-04-14', 'Sinhala and Tamil New Year Day', 'M'],
+      ['2026-05-01', "May Day (International Workers' Day) / Vesak Full Moon Poya Day", 'M'], ['2026-05-02', 'Day Following Vesak Full Moon Poya Day', 'M'],
+      ['2026-05-30', 'Adhi Poson Full Moon Poya Day', 'P'], ['2026-06-29', 'Poson Full Moon Poya Day', 'P'], ['2026-07-29', 'Esala Full Moon Poya Day', 'P'],
+      ['2026-08-26', "Milad-Un-Nabi (Holy Prophet's Birthday)", 'M'], ['2026-08-27', 'Nikini Full Moon Poya Day', 'P'], ['2026-09-26', 'Binara Full Moon Poya Day', 'P'],
+      ['2026-10-25', 'Vap Full Moon Poya Day', 'P'], ['2026-11-24', 'Il Full Moon Poya Day', 'P'], ['2026-12-23', 'Unduvap Full Moon Poya Day', 'P'],
+      ['2026-12-25', 'Christmas Day', 'M']],
+    2027: [['2027-01-15', 'Tamil Thai Pongal Day', 'M'], ['2027-01-22', 'Duruthu Full Moon Poya Day', 'P'], ['2027-02-04', 'Independence Day', 'M'],
+      ['2027-02-20', 'Navam Full Moon Poya Day', 'P'], ['2027-03-22', 'Medin Full Moon Poya Day', 'P'],
+      ['2027-04-13', 'Day Prior to Sinhala and Tamil New Year Day', 'M'], ['2027-04-14', 'Sinhala and Tamil New Year Day', 'M'], ['2027-04-20', 'Bak Full Moon Poya Day', 'P'],
+      ['2027-05-01', "May Day (International Workers' Day)", 'M'], ['2027-05-19', 'Vesak Full Moon Poya Day', 'P'], ['2027-05-20', 'Day Following Vesak Full Moon Poya Day', 'M'],
+      ['2027-06-18', 'Poson Full Moon Poya Day', 'P'], ['2027-07-18', 'Esala Full Moon Poya Day', 'P'], ['2027-08-15', "Milad-Un-Nabi (Holy Prophet's Birthday)", 'M'],
+      ['2027-08-16', 'Nikini Full Moon Poya Day', 'P'], ['2027-09-15', 'Binara Full Moon Poya Day', 'P'], ['2027-10-15', 'Vap Full Moon Poya Day', 'P'],
+      ['2027-11-13', 'Il Full Moon Poya Day', 'P'], ['2027-12-13', 'Unduvap Full Moon Poya Day', 'P'], ['2027-12-25', 'Christmas Day', 'M']],
+  };
+  function slHolidayList(year, poya) {
+    return (SL_HOLIDAYS[year] || []).filter(function (h) { return h[2] === 'M' || (poya && h[2] === 'P'); })
+      .map(function (h) { return { date: h[0], name: h[1] + (h[2] === 'M' ? ' (mercantile)' : ' (Poya)'), type: h[2] }; });
+  }
+  /** Adds the Sri Lanka mercantile holidays (and Poya days if asked) for a year. Existing dates are kept as they are. */
+  function addSLHolidays(ctx, req) {
+    if (ctx.me.level < 3) fail('Only the Eng Manager or super admin can change holidays.');
+    var year = num(req.year), list = slHolidayList(year, !!req.poya);
+    if (!list.length) fail('No built-in holiday list for ' + (year || 'that year') + '. Add the dates one by one.');
+    var have = holidays(ctx.db), added = [], past = 0;
+    list.forEach(function (h) {
+      if (h.date < ctx.today) { past++; return; } // past days keep the hours already worked out and approved
+      if (have[h.date]) return;
+      ctx.db.insert('Holidays', { Date: h.date, Name: h.name });
+      added.push(h.date);
+    });
+    if (added.length) audit(ctx, 'holiday.addSL', String(year), added.join(','));
+    ctx.hol = holidays(ctx.db);
+    var dates = {}; added.forEach(function (d) { dates[d] = 1; });
+    shifts(ctx).filter(function (s) { return dates[s.date]; }).forEach(function (s) { recalcDay(ctx, s.pid, s.date); });
+    ctx.plansChanged = true;
+    return { done: (added.length ? 'Added ' + added.length + ' holiday' + (added.length > 1 ? 's' : '') + ' for ' + year : 'All ' + year + ' holidays were already in the list') +
+      (past ? ' (' + past + ' past date' + (past > 1 ? 's' : '') + ' skipped)' : '') };
+  }
   function saveHoliday(ctx, req) {
     if (ctx.me.level < 3) fail('Only the Eng Manager or super admin can change holidays.');
     var d = str(req.date);
@@ -1635,7 +1689,7 @@ var RTA_CORE = (function () {
   /* ---------------------------------------------------------------- */
   /* Request router                                                   */
   /* ---------------------------------------------------------------- */
-  var MUTATING = { punch: 1, 'plan.save': 1, 'plan.cancel': 1, 'shift.decide': 1, 'shift.bulk': 1, 'site.add': 1, 'site.save': 1, 'holiday.save': 1,
+  var MUTATING = { punch: 1, 'plan.save': 1, 'plan.cancel': 1, 'shift.decide': 1, 'shift.bulk': 1, 'site.add': 1, 'site.save': 1, 'holiday.save': 1, 'holiday.addSL': 1,
     'person.save': 1, 'person.resetPhone': 1, 'settings.save': 1, 'wa.token': 1, 'wa.test': 1, 'jobs.install': 1, 'reports.send': 1, 'recalc': 1, login: 1 };
 
   function route(db, env, req) {
@@ -1655,6 +1709,7 @@ var RTA_CORE = (function () {
     else if (a === 'site.add') extra = addSite(ctx, req);
     else if (a === 'site.save') extra = saveSite(ctx, req);
     else if (a === 'holiday.save') extra = saveHoliday(ctx, req);
+    else if (a === 'holiday.addSL') extra = addSLHolidays(ctx, req);
     else if (a === 'person.save') extra = savePerson(ctx, req);
     else if (a === 'person.resetPhone') extra = resetPhone(ctx, req);
     else if (a === 'settings.save') extra = saveSettings(ctx, req);
@@ -1697,7 +1752,7 @@ var RTA_CORE = (function () {
   return {
     NOTICE: NOTICE, ROLES: ROLES, SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DATE_COLS: DATE_COLS, DAY_COLS: DAY_COLS, TIME_COLS: TIME_COLS, TEXT_COLS: TEXT_COLS,
     MUTATING: MUTATING, route: route, makeCtx: makeCtx, reminderTick: reminderTick, closeStale: closeStale, reportJobs: reportJobs,
-    alarmList: alarmList, calcDay: calcDay, coordsIn: coordsIn, dayType: dayType, hourlyRate: hourlyRate, distM: distM, addDays: addDays, weekStart: weekStart, prevMonth: prevMonth,
+    alarmList: alarmList, slHolidayList: slHolidayList, SL_HOLIDAY_YEARS: Object.keys(SL_HOLIDAYS), calcDay: calcDay, coordsIn: coordsIn, dayType: dayType, hourlyRate: hourlyRate, distM: distM, addDays: addDays, weekStart: weekStart, prevMonth: prevMonth,
     monthRows: monthRows, MONTH_HEAD: MONTH_HEAD, recalcDay: recalcDay, monthEnd: monthEnd,
     dayLabel: dayLabel, monthLabel: monthLabel, rangeLabel: rangeLabel, normHHmm: normHHmm, hm12: hm12, settings: settings, people: people, byId: byId, recalcAll: recalcAll,
   };
@@ -1904,8 +1959,13 @@ if (typeof module !== 'undefined') module.exports = RTA_DEMO;
    ================================================================ */
 var API_URL_DEFAULT = 'https://script.google.com/macros/s/AKfycbzM7qwKeBi5I2Z2_xrt0gWQEPQ4PA38H2TCwHlKW2ujIy3E-9PSV7TwmleAZbjGDl-G/exec';
 var FORCE_DEMO = false;
+var APK_URL = 'https://github.com/udithapana/Regen-Attendance-APK/releases/latest';
 
 var C = RTA_CORE, NOTICE = C.NOTICE;
+/* Install the web app (Add to Home screen). Chrome/Edge on Android and computers give a prompt; iPhone needs the Share menu. */
+var Install = { prompt: null };
+window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); Install.prompt = e; refreshInstall(); });
+window.addEventListener('appinstalled', function () { Install.prompt = null; Install.done = true; refreshInstall(); toast('Installed. Open Regen Attendance from your home screen.'); });
 // Present only inside the Regen Attendance Android app: sets real phone alarms
 var NATIVE = window.RegenNative || null;
 var ENV = RTA_DEMO.makeEnv();
@@ -2223,6 +2283,7 @@ function renderLogin() {
   var needServer = MODE === 'none';
   $('#app').innerHTML = '<div class="wrap">' +
     '<div class="login-hero"><img class="login-logo" src="' + LOGO_FULL + '" alt="Regen – The Solar Energy Company"><div class="login-app">Team Attendance</div></div>' +
+    '<div data-install-slot="card">' + installCardHTML() + '</div>' +
     '<div class="card">' + clockHTML() + '</div>' +
     (MODE === 'demo' ? '<div class="card"><h2>Try the demo as</h2><div class="demo-roles">' +
       [['W001', '1234', 'Worker', 'Clock in with GPS'], ['SV01', '1111', 'Supervisor', 'Plans, crew, verify'], ['EN01', '2222', 'Engineer', 'Check shifts'],
@@ -2284,7 +2345,8 @@ function render() {
     '<header class="appbar"><div class="ab-row">' + markHTML + '<div class="ab-brand"><div class="ab-name">REGEN</div><div class="ab-sub">Team Attendance</div></div>' +
         '<button class="ab-btn" data-act="refresh">Refresh</button></div>' +
       '<div class="ab-user"><div class="avatar" aria-hidden="true">' + esc(initials(m.name)) + '</div><div class="ab-who"><div class="who">' + esc(m.name) + (m.level ? '<span class="role-pill">' + esc(m.role) + '</span>' : '') + '</div>' +
-      '<div class="meta">' + esc(m.id) + (m.designation ? ' · ' + esc(m.designation) : '') + '</div></div><button class="ab-btn" data-act="logout">Sign out</button></div></header>' +
+      '<div class="meta">' + esc(m.id) + (m.designation ? ' · ' + esc(m.designation) : '') + '</div></div><button class="ab-btn" data-act="logout">Sign out</button></div>' +
+      '<div data-install-slot="bar">' + installBarHTML() + '</div></header>' +
     (MODE === 'demo' ? '<div class="banner info">Demo with sample data. Nothing is saved or sent. <button class="btn slim" data-act="switchRole" style="margin-left:6px">Switch role</button></div>' : '') +
     (tabs.length ? '<nav class="tabs" role="tablist">' + tabs.map(function (t) {
       return '<button role="tab" data-act="tab" data-tab="' + t[0] + '" aria-selected="' + (S.tab === t[0]) + '">' + t[1] + (t[0] === 'review' && waiting ? '<span class="count">' + waiting + '</span>' : '') + '</button>';
@@ -2340,6 +2402,7 @@ function afterRender() {
   var note = $('#note'); if (note) { note.addEventListener('input', function (e) { S.note = e.target.value; }); note.addEventListener('change', renderPunchArea); }
   var month = $('#month'); if (month) month.addEventListener('change', function (e) { if (!e.target.value) return; act(null, async function () { await call('state', { month: e.target.value }); S.detailPid = S.detailPid; render(); }); });
   var sup = $('#pl-sup'); if (sup) sup.addEventListener('change', function (e) { syncPlanForm(); S.planEdit.supervisorId = e.target.value; S.planEdit.crew = defaultCrew(e.target.value); render(); });
+  var slp = $('#sl-poya'); if (slp) slp.addEventListener('change', function (e) { S.slPoya = e.target.checked; render(); });
   var rtype = $('#rp-period'); if (rtype) rtype.addEventListener('change', function (e) { S.reportPeriod = e.target.value; });
 }
 async function refreshQuiet() {
@@ -2427,6 +2490,39 @@ function viewClock() {
     '<section class="card"><h2>Recent shifts</h2><div class="ledger">' + (w.recent.length ? w.recent.map(rowMine).join('') : '<div class="empty">Your shifts will show here after your first clock-in.</div>') + '</div></section>';
 }
 function agoText(ms) { var m = Math.max(1, Math.round(ms / 60000)), h = Math.floor(m / 60); return (h ? h + ' h ' : '') + (m % 60 ? (m % 60) + ' min' : ''); }
+function isStandalone() { try { return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true; } catch (e) { return false; } }
+function isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+function isAndroid() { return /android/i.test(navigator.userAgent); }
+/** 'prompt' = can show the install prompt, 'ios' = show Share-menu steps, '' = nothing to show */
+function installMode() {
+  if (NATIVE || FORCE_DEMO || isStandalone() || Install.done) return '';
+  if (Install.prompt) return 'prompt';
+  if (isIOS()) return 'ios';
+  return '';
+}
+function installBarHTML() { return installMode() ? '<button class="btn sun block slim" data-act="install">Install Regen Attendance on this phone</button>' : ''; }
+function installCardHTML() {
+  var mode = installMode();
+  if (!mode) return '';
+  return '<section class="card install"><div class="row" style="flex-wrap:nowrap;align-items:center;gap:12px"><span class="logo-badge"><img src="' + LOGO_MARK + '" alt=""></span>' +
+    '<div style="flex:1;min-width:0"><b>Install Regen Attendance</b><div class="small muted">Opens full screen from your home screen, like a normal app.</div></div></div>' +
+    '<button class="btn sun block" data-act="install">Install app</button>' +
+    (isAndroid() ? '<div class="small muted">Workers: for loud start-time alarms even when the phone is locked, install the <a href="' + APK_URL + '" target="_blank" rel="noopener">Android app</a> instead.</div>' : '') + '</section>';
+}
+function refreshInstall() { document.querySelectorAll('[data-install-slot]').forEach(function (el) { el.innerHTML = el.dataset.installSlot === 'card' ? installCardHTML() : installBarHTML(); }); }
+async function doInstall() {
+  if (Install.prompt) {
+    var p = Install.prompt; Install.prompt = null;
+    try { p.prompt(); var r = await p.userChoice; if (r && r.outcome === 'accepted') Install.done = true; } catch (e) { /* ignore */ }
+    refreshInstall();
+    return;
+  }
+  var m = $('#modal');
+  m.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="in-title"><div class="row spread"><div class="who" id="in-title">Install on iPhone</div><button class="text-btn" data-act="closeModal">Close</button></div>' +
+    '<ol class="steps"><li>Open this page in <b>Safari</b>.</li><li>Tap the <b>Share</b> button (square with an arrow up) at the bottom.</li><li>Scroll down and tap <b>Add to Home Screen</b>.</li><li>Tap <b>Add</b>. Open Regen Attendance from your home screen.</li></ol>' +
+    '<div class="small muted">iPhones only sound alerts while the app is open. Keep it open on site start days.</div></div>';
+  m.hidden = false;
+}
 function initials(n) { return String(n || '').replace(/\(.*?\)/g, '').trim().split(/\s+/).slice(0, 2).map(function (x) { return x.charAt(0).toUpperCase(); }).join(''); }
 function payHTML(pay) {
   var cur = pay.currency || 'LKR', m = function (v) { return cur + ' ' + Math.round(v || 0).toLocaleString('en-US'); };
@@ -2802,6 +2898,21 @@ var LABELS = { WorkStart: 'Default start time', GraceMinutes: 'Late after (min)'
   ReportCC: 'Copy monthly report to', AppLink: 'App link in emails', WhatsAppEnabled: 'WhatsApp reminders on', WAPhoneNumberId: 'Phone number ID', WAApiVersion: 'API version',
   WATemplateBefore: 'Template: before start', WATemplateNow: 'Template: at start', WATemplatePlan: 'Template: plan notice (optional)', WATemplateLang: 'Template language', CountryCode: 'Country code',
   ReminderMinutes: 'Remind at (min before)', LateReminderEvery: 'Not clocked in: ring again every (min)', LateReminderFor: 'Keep ringing for (min after start, 0 = off)' };
+function slHolidayCard() {
+  var have = holSet(), today = S.st.today, poya = S.slPoya === true;
+  var years = (C.SL_HOLIDAY_YEARS || []).filter(function (y) { return y >= today.slice(0, 4); });
+  if (!years.length) return '';
+  return '<section class="card"><h2>Sri Lanka mercantile holidays</h2>' +
+    '<div class="small muted">From the government gazette. Work on these days counts as holiday hours, paid ×' + cfg().HolidayMultiplier + ' (workers only). Dates already passed are not added, so approved pay does not change.</div>' +
+    '<label class="check"><input type="checkbox" id="sl-poya"' + (poya ? ' checked' : '') + '> Also add full moon Poya days (holiday for all employees)</label>' +
+    years.map(function (y) {
+      var list = C.slHolidayList(+y, poya).filter(function (h) { return h.date >= today; });
+      var missing = list.filter(function (h) { return !have[h.date]; });
+      return '<div class="slyear"><div class="row spread"><b>' + y + '</b><span class="small muted">' + (list.length - missing.length) + ' of ' + list.length + ' upcoming added</span></div>' +
+        '<div class="chips">' + list.map(function (h) { return '<span class="chip' + (have[h.date] ? ' ok' : '') + '" title="' + esc(h.name) + '">' + (have[h.date] ? '✓ ' : '') + esc(fDay(h.date)) + '</span>'; }).join('') + '</div>' +
+        (missing.length ? '<button class="btn sun" data-act="slAdd" data-y="' + y + '">Add ' + missing.length + ' holiday' + (missing.length > 1 ? 's' : '') + ' for ' + y + '</button>' : '<div class="small" style="color:var(--in)">All added.</div>') + '</div>';
+    }).join('') + '</section>';
+}
 function settingInput(k) {
   var v = cfg()[k], id = 'set-' + k;
   if (typeof v === 'boolean') return '<div class="field"><label for="' + id + '">' + esc(LABELS[k] || k) + '</label><select id="' + id + '" data-set="' + k + '"><option value="TRUE"' + (v ? ' selected' : '') + '>Yes</option><option value="FALSE"' + (!v ? ' selected' : '') + '>No</option></select></div>';
@@ -2836,7 +2947,7 @@ function viewSetup() {
   }
   if (sec === 'holidays') {
     var hols = (S.st.board.holidays || []).filter(function (h) { return h.date >= C.addDays(S.st.today, -31); });
-    body = '<section class="card"><h2>Add a holiday</h2><div class="small muted">Poya days and public holidays. Work on these days is paid ×' + P.HolidayMultiplier + ' and plans set to skip holidays send no reminders.</div>' +
+    body = slHolidayCard() + '<section class="card"><h2>Add a holiday</h2><div class="small muted">Poya days and public holidays. Work on these days is paid ×' + P.HolidayMultiplier + ' and plans set to skip holidays send no reminders.</div>' +
       '<div class="fgrid"><div class="field"><label for="hdate">Date</label><input id="hdate" type="date"></div><div class="field"><label for="hname">Name</label><input id="hname" type="text" placeholder="e.g. Unduvap Full Moon Poya"></div></div>' +
       '<button class="btn sun" data-act="holAdd">Add holiday</button></section>' +
       '<section class="card"><h2>Holidays</h2><div class="ledger">' + (hols.length ? hols.map(function (h) {
@@ -2936,6 +3047,7 @@ document.addEventListener('click', async function (e) {
   if (a === 'demoLogin') { if (!DEMO) DEMO = RTA_DEMO.create(); login({ id: el.dataset.id, pin: el.dataset.pin }, el); }
   if (a === 'switchRole') { closeModal(); S.st = null; renderLogin(); }
   if (a === 'logout') { if (NATIVE) { try { NATIVE.logout(); } catch (e2) { /* ignore */ } lastNative = null; } if (MODE === 'live') { store.del('cred'); store.del('state'); } S.cred = null; S.st = null; resetPunch(); closeModal(); renderLogin(); }
+  if (a === 'install') { await doInstall(); return; }
   if (a === 'refresh') await act(el, async function () { await flushQueue(); await call('state'); render(); toast('Updated ' + fTime(now())); });
   if (a === 'tab') { S.tab = el.dataset.tab; S.detailPid = null; S.confirm = ''; window.scrollTo(0, 0); render(); }
   if (a === 'flush') await flushQueue();
@@ -3028,6 +3140,7 @@ document.addEventListener('click', async function (e) {
   }
   if (a === 'siteEdit') { if (me().level >= 3) siteForm(el.dataset.id); }
   if (a === 'siteSave') await act(el, async function () { await call('site.save', { siteId: el.dataset.id, name: $('#sf-name').value.trim(), radius: Number($('#sf-rad').value), active: $('#sf-active').checked, location: $('#sf-loc').value.trim() }); closeModal(); render(); toast('Saved'); });
+  if (a === 'slAdd') await act(el, async function () { var r = await call('holiday.addSL', { year: +el.dataset.y, poya: !!($('#sl-poya') || {}).checked }); render(); toast(r.done || 'Added'); });
   if (a === 'holAdd') await act(el, async function () { await call('holiday.save', { date: $('#hdate').value, name: $('#hname').value.trim() }); render(); toast('Holiday added'); });
   if (a === 'holDel') await act(el, async function () { await call('holiday.save', { date: el.dataset.d, remove: true }); S.confirm = ''; render(); toast('Holiday removed'); });
   if (a === 'saveSet') {
