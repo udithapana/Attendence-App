@@ -2899,12 +2899,12 @@ var LABELS = { WorkStart: 'Default start time', GraceMinutes: 'Late after (min)'
   WATemplateBefore: 'Template: before start', WATemplateNow: 'Template: at start', WATemplatePlan: 'Template: plan notice (optional)', WATemplateLang: 'Template language', CountryCode: 'Country code',
   ReminderMinutes: 'Remind at (min before)', LateReminderEvery: 'Not clocked in: ring again every (min)', LateReminderFor: 'Keep ringing for (min after start, 0 = off)' };
 function slHolidayCard() {
-  var have = holSet(), today = S.st.today, poya = S.slPoya === true;
+  var have = holSet(), today = S.st.today, poya = S.slPoya !== false;
   var years = (C.SL_HOLIDAY_YEARS || []).filter(function (y) { return y >= today.slice(0, 4); });
   if (!years.length) return '';
-  return '<section class="card"><h2>Sri Lanka mercantile holidays</h2>' +
+  return '<section class="card"><h2>Sri Lanka holidays · mercantile and Poya</h2>' +
     '<div class="small muted">From the government gazette. Work on these days counts as holiday hours, paid ×' + cfg().HolidayMultiplier + ' (workers only). Dates already passed are not added, so approved pay does not change.</div>' +
-    '<label class="check"><input type="checkbox" id="sl-poya"' + (poya ? ' checked' : '') + '> Also add full moon Poya days (holiday for all employees)</label>' +
+    '<label class="check"><input type="checkbox" id="sl-poya"' + (poya ? ' checked' : '') + '> Include all full moon Poya days</label>' +
     years.map(function (y) {
       var list = C.slHolidayList(+y, poya).filter(function (h) { return h.date >= today; });
       var missing = list.filter(function (h) { return !have[h.date]; });
